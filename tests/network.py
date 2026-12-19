@@ -39,6 +39,13 @@ with tempfile.TemporaryDirectory() as directory:
             assert r.readline() == b"OK\n" and r.readline() == b"VALUE green apple\n"
         with concurrent.futures.ThreadPoolExecutor(8) as pool:
             list(pool.map(worker, range(24)))
+        assert request(["SET session demo", "EXPIRE session 1",
+                        "SETEX keep 1 permanent", "PERSIST keep", "SAVE"]) == ["OK","1","OK","1","OK"]
+        # No command may trigger lazy eviction during the idle interval.
+        time.sleep(1.6)
+        assert "background_expired=1" in request(["STATS"])[0].split()
+        assert request(["GET session", "GET keep"]) == ["NIL", "VALUE permanent"]
+        assert request(["SET adjust v", "EXPIRE adjust 120"]) == ["OK", "1"]
         value = r'one "two" \ three'
         assert request(["SET x " + value, "SETEX tmp 1 a", "SAVE"]) == ["OK"] * 3
         assert path.exists()
@@ -48,6 +55,8 @@ with tempfile.TemporaryDirectory() as directory:
         time.sleep(1.1)
         start()
         assert request(["GET x", "GET tmp", "GET user23"]) == ["VALUE "+value, "NIL", "VALUE 99"]
+        assert request(["GET keep", "TTL keep"]) == ["VALUE permanent", "-1"]
+        assert 0 < int(request(["TTL adjust"])[0]) <= 120
         assert request(["SET shutdown saved"]) == ["OK"]
         stop()
         start()

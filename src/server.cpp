@@ -106,6 +106,11 @@ int main(int argc, char** argv) try {
             }
         });
     }
+    // Use the main thread for idle cleanup, leaving all workers for clients.
+    while (!stopping) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        db.sweep();
+    }
     for (auto& worker : workers) worker.join();
     close(listener);
     if (db.run("SAVE", file) != "OK") throw std::runtime_error("shutdown snapshot failed");

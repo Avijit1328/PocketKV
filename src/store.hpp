@@ -37,6 +37,8 @@ class Store {
         data.erase(it);
     }
 
+    size_t background_expired = 0;
+
     void purge(Time now) {
         while (!deadlines.empty() && deadlines.begin()->first <= now) {
             auto key = deadlines.begin()->second;
@@ -81,6 +83,15 @@ public:
         if (!limit) throw std::invalid_argument("capacity must be positive");
     }
 
+    // The server calls this independently of client requests.
+    size_t sweep() {
+        std::lock_guard<std::mutex> lock(mutex);
+        const auto before = expired;
+        purge(clock());
+        background_expired += expired - before;
+        return expired - before;
+    }
+
     // Call once during startup, before accepting connections.
     void restore(const std::string& path) {
         std::ifstream in(path);
@@ -114,11 +125,29 @@ public:
             if (op == "SAVE") return save(path) ? "OK" : "ERR snapshot failed";
             std::ostringstream out;
             out << "keys=" << data.size() << " hits=" << hits << " misses=" << misses
-                << " evictions=" << evictions << " expired=" << expired;
+                << " evictions=" << evictions << " expired=" << expired
+                << " background_expired=" << background_expired;
             return out.str();
         }
         if (!(input >> key) || key.size() > 256) return "ERR expected key";
         auto it = data.find(key);
+        if (op == "EXPIRE" || op == "PERSIST") {
+            Time seconds = 0;
+            if (op == "EXPIRE" && (!(input >> seconds) || seconds < 1 || seconds > 31536000))
+                return "ERR TTL must be 1..31536000 seconds";
+            if (input >> extra) return "ERR unexpected argument";
+            if (it == data.end()) return "0";
+            auto& entry = it->second;
+            if (!seconds && !entry.expires) return "0";
+            // Updating a deadline must not promote the key in the LRU list.
+            const Time next = seconds ? now + seconds * 1000 : 0;
+            if (next != entry.expires) {
+                if (next) deadlines.emplace(next, key);
+                if (entry.expires) deadlines.erase({entry.expires, key});
+                entry.expires = next;
+            }
+            return "1";
+        }
         if (op == "SET" || op == "UPDATE" || op == "SETEX") {
             Time end = 0;
             if (op == "SETEX") {
